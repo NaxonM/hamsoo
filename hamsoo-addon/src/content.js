@@ -330,7 +330,11 @@
     // are harmless on other sites: an element is only styled when its own text
     // actually contains RTL characters.
     'paragraph-element-view', 'heading-element-view', 'list-item-element-view',
-    'mat-card-content'
+    'mat-card-content',
+    // DeepSeek renders assistant answers inside .ds-markdown (rather than
+    // .markdown) and user bubbles as <div><span>...</span></div> inside
+    // .ds-collapsible-text (with no <p> or data-message-author-role).
+    '.ds-markdown', '.ds-collapsible-text'
   ].join(',');
 
   const EDITABLE_SELECTOR = 'textarea, input[type="text"], input[type="search"], [contenteditable]:not([contenteditable="false"])';
@@ -346,7 +350,11 @@
   // still gets styled promptly.
   const FLUSH_DEBOUNCE_MS = 100;
   const FLUSH_MAX_WAIT_MS = 500;
+  const ISOLATE_SETTLE_MS = 300;
   const pendingRoots = new Set();
+  const pendingSettle = new Set();
+  let settleTimer = 0;
+  const lastMutatedAt = new WeakMap();
 
   // Per-element text signature cache: elements whose text has not changed are
   // skipped entirely on rescans, which keeps token-streaming cheap on long threads.
@@ -599,7 +607,7 @@
         const needsRescript = weOwn && record.script !== script;
         if (!hasDigits && !needsRescript) return NodeFilter.FILTER_REJECT;
         const parent = node.parentElement;
-        if (!parent || parent.closest('pre, code, textarea, input, [contenteditable]:not([contenteditable="false"]), [href], [data-hamsoo-run]')) {
+        if (!parent || parent.closest('pre, code, textarea, input, [contenteditable]:not([contenteditable="false"]), [href], [data-hamsoo-run], .katex, .MathJax, mjx-container, math, svg')) {
           return NodeFilter.FILTER_REJECT;
         }
         if (inNestedBlock(node, el)) return NodeFilter.FILTER_REJECT;
@@ -659,7 +667,8 @@
   // adjacent isolates that the RTL parent then lays out in reverse.
   // The wrapper may span phrasing markup. Author elements are not flattened:
   // fully covered ancestors are lifted so <b> stays intact inside the span.
-  const LTR_SKIP_CLOSEST = 'pre, code, textarea, input, [contenteditable]:not([contenteditable="false"]), [data-hamsoo-run]';
+  const LTR_SKIP_CLOSEST = 'pre, code, textarea, input, [contenteditable]:not([contenteditable="false"]), [data-hamsoo-run], .katex, .MathJax, mjx-container, math, svg';
+  const BLOCK_BOUNDARY_SELECTOR = 'div, p, li, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, table, tr, td, th, hr, section, article';
 
   function nextInTree(node, root) {
     if (node.firstChild) return node.firstChild;
@@ -677,7 +686,7 @@
       if (!n || n === b) break;
       if (n.nodeType === Node.ELEMENT_NODE) {
         if (n.matches(LTR_SKIP_CLOSEST)) return true;
-        if (n !== root && n.matches(SELECTOR)) return true;
+        if (n !== root && (n.matches(SELECTOR) || n.matches(BLOCK_BOUNDARY_SELECTOR))) return true;
       }
     }
     return false;
@@ -754,21 +763,55 @@
     let startNode = s.node;
     let endNode = e.node;
     let endLocal = e.local;
+    let splitLeft = false;
+    let splitRight = false;
 
     if (startNode === endNode) {
-      if (endLocal < startNode.nodeValue.length) startNode.splitText(endLocal);
-      if (s.local > 0) startNode = startNode.splitText(s.local);
+      if (endLocal < startNode.nodeValue.length) {
+        startNode.splitText(endLocal);
+        splitRight = true;
+      }
+      if (s.local > 0) {
+        startNode = startNode.splitText(s.local);
+        splitLeft = true;
+      }
       endNode = startNode;
     } else {
-      if (s.local > 0) startNode = startNode.splitText(s.local);
-      if (endLocal < endNode.nodeValue.length) endNode.splitText(endLocal);
+      if (s.local > 0) {
+        startNode = startNode.splitText(s.local);
+        splitLeft = true;
+      }
+      if (endLocal < endNode.nodeValue.length) {
+        endNode.splitText(endLocal);
+        splitRight = true;
+      }
     }
     if (!startNode || !endNode) return;
 
     const origStart = startNode;
     const origEnd = endNode;
-    startNode = liftStart(origStart, origEnd, root);
-    endNode = liftEnd(origStart, origEnd, root);
+    // Only lift over phrasing elements when endpoints sit in different parents;
+    // lifting unnecessarily reparents React-owned <span> wrappers into a new
+    // <span data-hamsoo-run="ltr"> and triggers NotFoundError on reconciliation.
+    if (origStart.parentNode !== origEnd.parentNode) {
+      startNode = liftStart(origStart, origEnd, root);
+      endNode = liftEnd(origStart, origEnd, root);
+    }
+
+    if (startNode.parentNode !== endNode.parentNode) {
+      // Never clone/split partially-selected ancestor elements via extractContents().
+      if (splitRight && origEnd.nextSibling && origEnd.nextSibling.nodeType === Node.TEXT_NODE) {
+        const after = origEnd.nextSibling;
+        origEnd.appendData(after.nodeValue);
+        after.parentNode.removeChild(after);
+      }
+      if (splitLeft && origStart.previousSibling && origStart.previousSibling.nodeType === Node.TEXT_NODE) {
+        const before = origStart.previousSibling;
+        before.appendData(origStart.nodeValue);
+        origStart.parentNode.removeChild(origStart);
+      }
+      return;
+    }
 
     const range = document.createRange();
     if (startNode.nodeType === Node.TEXT_NODE) range.setStart(startNode, 0);
@@ -779,11 +822,22 @@
     const span = document.createElement('span');
     span.setAttribute('dir', 'ltr');
     span.setAttribute('data-hamsoo-run', 'ltr');
+    if (splitLeft || splitRight) {
+      span.setAttribute('data-hamsoo-split', (splitLeft ? 'l' : '') + (splitRight ? 'r' : ''));
+    }
     try {
       range.surroundContents(span);
     } catch (_) {
-      span.appendChild(range.extractContents());
-      range.insertNode(span);
+      if (splitRight && origEnd.nextSibling && origEnd.nextSibling.nodeType === Node.TEXT_NODE) {
+        const after = origEnd.nextSibling;
+        origEnd.appendData(after.nodeValue);
+        after.parentNode.removeChild(after);
+      }
+      if (splitLeft && origStart.previousSibling && origStart.previousSibling.nodeType === Node.TEXT_NODE) {
+        const before = origStart.previousSibling;
+        before.appendData(origStart.nodeValue);
+        origStart.parentNode.removeChild(origStart);
+      }
     }
   }
 
@@ -832,9 +886,9 @@
     }
   }
 
-  // Tears down data-hamsoo-run spans and merges sibling text nodes back to
-  // their pre-injection state. 'block' (reclassification) leaves nested RTL
-  // blocks untouched; 'tree' unwraps the entire subtree for clean disable.
+  // Tears down data-hamsoo-run spans and merges only the text nodes Hamsoo split,
+  // preserving original Text node identity and leaving unrelated sibling Text
+  // nodes untouched (blanket parent.normalize() merges React text siblings).
   function restoreBareLTRRuns(el, scope) {
     const wholeTree = scope === 'tree';
     const spans = el.querySelectorAll('[data-hamsoo-run]');
@@ -842,9 +896,21 @@
       if (!wholeTree && inNestedBlock(span, el)) continue;
       const parent = span.parentNode;
       if (!parent) continue;
+      const splitFlags = span.getAttribute('data-hamsoo-split') || '';
+      const prev = span.previousSibling;
+      const next = span.nextSibling;
+      const firstMoved = span.firstChild;
+      const lastMoved = span.lastChild;
       while (span.firstChild) parent.insertBefore(span.firstChild, span);
       parent.removeChild(span);
-      parent.normalize();
+      if (splitFlags.includes('r') && lastMoved && lastMoved.nodeType === Node.TEXT_NODE && next && next.nodeType === Node.TEXT_NODE) {
+        lastMoved.appendData(next.nodeValue);
+        parent.removeChild(next);
+      }
+      if (splitFlags.includes('l') && prev && prev.nodeType === Node.TEXT_NODE && firstMoved && firstMoved.nodeType === Node.TEXT_NODE) {
+        prev.appendData(firstMoved.nodeValue);
+        parent.removeChild(firstMoved);
+      }
     }
   }
 
@@ -940,9 +1006,14 @@
       if (!el.matches(EDITABLE_SELECTOR)) {
         restoreDigits(el);
         restoreBareLTRRuns(el);
-        isolateBareLTRRuns(el);
-        if (settings.digitsEnabled) {
-          localizeDigits(el);
+        const mutatedAt = lastMutatedAt.get(el);
+        if (mutatedAt !== undefined && (Date.now() - mutatedAt) < ISOLATE_SETTLE_MS) {
+          scheduleSettle(el);
+        } else {
+          isolateBareLTRRuns(el);
+          if (settings.digitsEnabled) {
+            localizeDigits(el);
+          }
         }
       }
       if (el.matches('td, th, li')) promoteContainer(el);
@@ -1203,13 +1274,62 @@
     }
     let roots = [...pendingRoots].filter(r => r.isConnected);
     pendingRoots.clear();
-    if (roots.length > 24) {
-      roots = [ROOT, ...shadowRoots];
-    } else {
-      // Drop roots contained in other pending roots to avoid double scans.
-      roots = roots.filter((r, i) => !roots.some((o, j) => j !== i && o !== r && o.contains(r)));
+    // Deduplicate nested roots in linear time rather than escalating >24 nodes
+    // to [ROOT], which previously ran querySelectorAll('*') across the whole page.
+    const rootSet = new Set(roots);
+    roots = roots.filter(r => {
+      for (let p = r.parentNode; p; p = p.parentNode) {
+        if (rootSet.has(p)) return false;
+      }
+      return true;
+    });
+    runWithoutObserving(() => {
+      for (const root of roots) scan(root);
+    });
+  }
+
+  function flushSettle() {
+    settleTimer = 0;
+    if (!active) {
+      pendingSettle.clear();
+      return;
     }
-    for (const root of roots) scan(root);
+    const now = Date.now();
+    const ready = [];
+    let minRemaining = 0;
+    for (const el of pendingSettle) {
+      if (!el.isConnected) {
+        pendingSettle.delete(el);
+        continue;
+      }
+      const elapsed = now - (lastMutatedAt.get(el) || 0);
+      if (elapsed >= ISOLATE_SETTLE_MS) {
+        pendingSettle.delete(el);
+        ready.push(el);
+      } else {
+        const rem = ISOLATE_SETTLE_MS - elapsed;
+        if (!minRemaining || rem < minRemaining) minRemaining = rem;
+      }
+    }
+    if (ready.length) {
+      runWithoutObserving(() => {
+        for (const el of ready) {
+          textCache.delete(el);
+          classify(el);
+        }
+      });
+    }
+    if (pendingSettle.size && !settleTimer) {
+      settleTimer = setTimeout(flushSettle, Math.max(30, minRemaining || ISOLATE_SETTLE_MS));
+    }
+  }
+
+  function scheduleSettle(el) {
+    if (!settings || !active) return;
+    pendingSettle.add(el);
+    if (!settleTimer) {
+      settleTimer = setTimeout(flushSettle, ISOLATE_SETTLE_MS);
+    }
   }
 
   // Debounced flush with a hard upper bound on latency (see FLUSH_MAX_WAIT_MS).
@@ -1377,6 +1497,9 @@
   // stylesheet adopted into shadow roots and the loaded FontFace all survived,
   // and only a reload cleared them. Disabling now actually undoes the work.
   function removeInjections() {
+    clearTimeout(settleTimer);
+    settleTimer = 0;
+    pendingSettle.clear();
     for (const name of [...ROOT.attributes].map(a => a.name)) {
       if (name.startsWith('data-hamsoo')) ROOT.removeAttribute(name);
     }
@@ -1409,62 +1532,92 @@
     textCache = new WeakMap();
     const nextExtra = extraSelectorFor(settings);
     if (extraSelector && extraSelector !== nextExtra) {
-      unstyleDroppedSelectors(extraSelector, nextExtra);
+      runWithoutObserving(() => unstyleDroppedSelectors(extraSelector, nextExtra));
     }
     extraSelector = nextExtra;
 
     if (!active) {
-      syncShadowStyles();
-      removeInjections();
+      runWithoutObserving(() => {
+        syncShadowStyles();
+        removeInjections();
+      });
       return;
     }
 
-    ROOT.setAttribute('data-hamsoo-on', '');
-    // Expose the host key so site-scoped CSS can apply deeper overrides where an
-    // app sets its own font/size on inner text nodes (e.g. NotebookLM).
-    if (SITE) ROOT.setAttribute('data-hamsoo-site', SITE);
-    const eff = effective(settings);
-    ROOT.toggleAttribute('data-hamsoo-typo', settings.fontEnabled);
-    ROOT.toggleAttribute('data-hamsoo-read', settings.readabilityEnabled);
-    ROOT.style.setProperty('--hamsoo-font', familyFor(eff.font));
-    ROOT.style.setProperty('--hamsoo-size', eff.fontSize + 'px');
-    ROOT.style.setProperty('--hamsoo-lh', String(eff.lineHeight));
-    ROOT.style.setProperty('--hamsoo-weight', String(eff.fontWeight));
-    ROOT.style.setProperty('--hamsoo-ls', eff.letterSpacing + 'px');
-    ROOT.toggleAttribute('data-hamsoo-weight', settings.readabilityEnabled && eff.fontWeight !== 400);
-    ROOT.toggleAttribute('data-hamsoo-ls', settings.readabilityEnabled && eff.letterSpacing !== 0);
-    ROOT.toggleAttribute('data-hamsoo-justify', settings.readabilityEnabled && eff.textAlign === 'justify');
-    ROOT.toggleAttribute('data-hamsoo-measure', settings.readabilityEnabled && eff.maxWidth > 0);
-    ROOT.style.setProperty('--hamsoo-measure', eff.maxWidth + 'ch');
-    // A previous disable detached our styling from every known shadow root, and
-    // discoverShadowRoots() skips roots it has already seen -- so re-attach here
-    // or re-enabling would silently leave shadow content unstyled.
-    for (const root of shadowRoots) {
-      adoptInto(root);
-      // The teardown stripped the marks inside these roots too, and the scan
-      // scheduled below only walks the main document -- discoverShadowRoots()
-      // skips roots it has already seen, so without this their content would
-      // come back unclassified after a disable/enable cycle.
-      //
-      // scan() directly, NOT schedule(): schedule() coerces any non-Element to
-      // ROOT, and a ShadowRoot is nodeType 11, so handing one to schedule()
-      // silently re-scans <html> instead and the shadow tree stays unmarked.
-      scan(root);
-    }
-    syncShadowStyles();
-    if (settings.fontEnabled) void ensureFont(eff.font);
+    runWithoutObserving(() => {
+      ROOT.setAttribute('data-hamsoo-on', '');
+      // Expose the host key so site-scoped CSS can apply deeper overrides where an
+      // app sets its own font/size on inner text nodes (e.g. NotebookLM).
+      if (SITE) ROOT.setAttribute('data-hamsoo-site', SITE);
+      const eff = effective(settings);
+      ROOT.toggleAttribute('data-hamsoo-typo', settings.fontEnabled);
+      ROOT.toggleAttribute('data-hamsoo-read', settings.readabilityEnabled);
+      ROOT.style.setProperty('--hamsoo-font', familyFor(eff.font));
+      ROOT.style.setProperty('--hamsoo-size', eff.fontSize + 'px');
+      ROOT.style.setProperty('--hamsoo-lh', String(eff.lineHeight));
+      ROOT.style.setProperty('--hamsoo-weight', String(eff.fontWeight));
+      ROOT.style.setProperty('--hamsoo-ls', eff.letterSpacing + 'px');
+      ROOT.toggleAttribute('data-hamsoo-weight', settings.readabilityEnabled && eff.fontWeight !== 400);
+      ROOT.toggleAttribute('data-hamsoo-ls', settings.readabilityEnabled && eff.letterSpacing !== 0);
+      ROOT.toggleAttribute('data-hamsoo-justify', settings.readabilityEnabled && eff.textAlign === 'justify');
+      ROOT.toggleAttribute('data-hamsoo-measure', settings.readabilityEnabled && eff.maxWidth > 0);
+      ROOT.style.setProperty('--hamsoo-measure', eff.maxWidth + 'ch');
+      // A previous disable detached our styling from every known shadow root, and
+      // discoverShadowRoots() skips roots it has already seen -- so re-attach here
+      // or re-enabling would silently leave shadow content unstyled.
+      for (const root of shadowRoots) {
+        adoptInto(root);
+        // The teardown stripped the marks inside these roots too, and the scan
+        // scheduled below only walks the main document -- discoverShadowRoots()
+        // skips roots it has already seen, so without this their content would
+        // come back unclassified after a disable/enable cycle.
+        //
+        // scan() directly, NOT schedule(): schedule() coerces any non-Element to
+        // ROOT, and a ShadowRoot is nodeType 11, so handing one to schedule()
+        // silently re-scans <html> instead and the shadow tree stays unmarked.
+        scan(root);
+      }
+      syncShadowStyles();
+      if (settings.fontEnabled) void ensureFont(eff.font);
+    });
     schedule(ROOT, 0);
+  }
+
+  function recordMutation(record, now) {
+    const target = record.target;
+    // nodeType 11: the target is a ShadowRoot itself (direct childList
+    // changes on the root), which is scannable but not an Element.
+    const node = target instanceof Element ? target : (target.nodeType === 11 ? target : target.parentElement);
+    if (node) {
+      pendingRoots.add(node);
+      if (node instanceof Element) {
+        const block = node.matches(SELECTOR) ? node : node.closest(SELECTOR);
+        if (block) lastMutatedAt.set(block, now);
+      }
+    }
+    if (record.addedNodes && record.addedNodes.length) {
+      for (const added of record.addedNodes) {
+        if (!(added instanceof Element)) continue;
+        if (added.matches(SELECTOR)) lastMutatedAt.set(added, now);
+        for (const kid of added.querySelectorAll(SELECTOR)) lastMutatedAt.set(kid, now);
+      }
+    }
+  }
+
+  function runWithoutObserving(fn) {
+    const now = Date.now();
+    for (const record of observer.takeRecords()) recordMutation(record, now);
+    try {
+      return fn();
+    } finally {
+      observer.takeRecords();
+    }
   }
 
   const observer = new MutationObserver(records => {
     if (!settings || !active) return;
-    for (const record of records) {
-      const target = record.target;
-      // nodeType 11: the target is a ShadowRoot itself (direct childList
-      // changes on the root), which is scannable but not an Element.
-      const node = target instanceof Element ? target : (target.nodeType === 11 ? target : target.parentElement);
-      if (node) pendingRoots.add(node);
-    }
+    const now = Date.now();
+    for (const record of records) recordMutation(record, now);
     requestFlush(FLUSH_DEBOUNCE_MS);
   });
 

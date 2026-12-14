@@ -650,6 +650,13 @@ test('settingsDigest names the digit script only when digits are on', () => {
   assert(off.indexOf('digits') === -1, 'digits must not appear when off');
 });
 
+test('settingsDigest includes justify only when readability and justify are active', () => {
+  const j = util.settingsDigest({ enabled: true, readabilityEnabled: true, textAlign: 'justify' });
+  const rOff = util.settingsDigest({ enabled: true, readabilityEnabled: false, textAlign: 'justify' });
+  assert(j.indexOf('justify') !== -1, 'justify should appear when readability and justify are active');
+  assert(rOff.indexOf('justify') === -1, 'justify must not appear when readability is off');
+});
+
 // The digest is sent to a stranger, so it must not carry anything identifying.
 test('settingsDigest never leaks font names or the site list', () => {
   const d = util.settingsDigest({

@@ -11,9 +11,11 @@
   - Granular Settings & Host Permissions (A04, A05, A11, A14): leaf-level map diffing/merging for `sites`, `siteOverrides`, and `customSelectors`, side effects strictly gated on committed persistence, and single-dispatch messaging.
   - Content Script Ownership & Undo (A06, A07, A08, A16): node ownership with `lastWritten` check protecting host page updates, digit restoration preserved across LTR isolates on teardown, full cleanup of dropped extra selectors, and editable direction opt-out preventing computed RTL overrides.
   - UI Accuracy & Selection Context (A12, A13, Part 2): effective site status aligned with master switch, selection container coverage checking text node siblings, and punctuation control relocated to Advanced Settings without silent paste bidi stripping.
-**Tests:** `npm run check` OK; `npm test` **351 passed, 0 failed** (347 outside git). i18n 175 keys.
+**Tests:** `npm run check` OK; `npm test` **364 passed, 0 failed** (360 outside git). i18n 175 keys.
 
 **H11 follow-up (9 Sep 2026):** Bare LTR isolation now plans on concatenated inline text so a German phrase split by author `<b>`/`<i>` (e.g. `Ich suche <b>den richtig-en</b> Mann.` or `sich interessieren (…) + für (Akkusativ)`) becomes **one** `data-hamsoo-run` isolate. Wrapping each text node separately created adjacent isolates that an RTL parent laid out in reverse. Author markup is preserved; disable still unwraps cleanly.
+
+**H11 follow-up (21 Sep 2026):** Whitespace-delimited dashes remain inside one isolate when the nearest strong characters on both sides are Latin, preserving dialogue order such as `Woher kommt sie? – Sie kommt …`; dashes at Latin/RTL section boundaries still split. Bracket ownership no longer scans backward across a preceding structural delimiter, so grammar labels render symmetrically as `[<LTR isolate>an + Dativ</LTR isolate>]` instead of placing only `]` inside the isolate. Exact Gemini wrappers, footnotes, markup preservation, and disable teardown are covered in Chromium.
 
 This file is the **only** current open-issue list. Detailed reproduction, root cause, fix steps, and regression gates live in the Notion audit (see `HANDOVER.md`). Older B1–B44 / “Status: Open” text in `docs/archive/` is not current.
 

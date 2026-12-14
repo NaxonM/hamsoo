@@ -214,6 +214,7 @@
     var on = [];
     if (s.fontEnabled !== false) on.push('font');
     if (s.readabilityEnabled !== false) on.push('readability');
+    if (s.readabilityEnabled !== false && normalizeAlign(s.textAlign) === 'justify') on.push('justify');
     if (s.digitsEnabled === true) on.push('digits:' + normalizeDigitsScript(s.digitsScript));
     if (s.punctuationFixEnabled !== false) on.push('punctuation');
     return 'hamsoo on, ' + (on.length ? on.join(' + ') : 'all features off');
@@ -893,11 +894,26 @@
     const BRACKET_OPEN = { '(': ')', '[': ']', '{': '}', '\u00AB': '\u00BB', '\u201C': '\u201D', '\u2018': '\u2019' };
     const BRACKET_CLOSE = { ')': '(', ']': '[', '}': '{', '\u00BB': '\u00AB', '\u201D': '\u201C', '\u2019': '\u2018' };
 
-    // Treat whitespace-delimited section separators as boundaries (e.g. ` — `, ` – `, ` -- `)
+    // A whitespace-delimited dash is a section/language boundary only when it
+    // does NOT join two Latin runs. `Jungen, pl. — اسم` must split, while a
+    // German dialogue such as `Woher ...? – Sie ...` must remain one isolate;
+    // sibling isolates inside an RTL parent are laid out in reverse order.
     const isSepIndex = new Set();
     const SEP_RE = /\s+[—–-]+\s*|\s*[—–-]+\s+/g;
+
+    function nearestStrongDirection(from, step) {
+      for (let i = from; i >= 0 && i < text.length; i += step) {
+        if (LATIN_LETTER_RE.test(text[i])) return 'ltr';
+        if (RTL_LETTER_RE.test(text[i])) return 'rtl';
+      }
+      return '';
+    }
+
     let sm;
     while ((sm = SEP_RE.exec(text))) {
+      const before = nearestStrongDirection(sm.index - 1, -1);
+      const after = nearestStrongDirection(sm.index + sm[0].length, 1);
+      if (before === 'ltr' && after === 'ltr') continue;
       for (let sIdx = sm.index; sIdx < sm.index + sm[0].length; sIdx++) {
         isSepIndex.add(sIdx);
       }
@@ -971,12 +987,17 @@
         continue;
       }
 
-      // Look backwards from open delimiter:
-      // If we hit a Latin letter without intervening RTL or section separator, it's internal.
+      // Look backwards from the opening delimiter. The pair is internal only
+      // when it directly continues the same Latin run. Do not cross another
+      // structural delimiter: in `... mixed Persian) [an + Dativ]`, scanning
+      // through `)` incorrectly found the earlier Latin verb and swallowed only
+      // the closing `]`, splitting the bracket pair across bidi contexts.
       let hasPrecedingLatin = false;
       for (let j = p.open - 1; j >= 0; j--) {
-        if (isSepIndex.has(j) || RTL_LETTER_RE.test(text[j])) break;
-        if (LATIN_LETTER_RE.test(text[j])) {
+        const prev = text[j];
+        if (isSepIndex.has(j) || RTL_LETTER_RE.test(prev)) break;
+        if (BRACKET_OPEN[prev] || BRACKET_CLOSE[prev]) break;
+        if (LATIN_LETTER_RE.test(prev)) {
           hasPrecedingLatin = true;
           break;
         }
