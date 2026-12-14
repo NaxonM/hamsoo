@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.4.3] - 2026-12-14
+
+DeepSeek layout and stability update, fixing user message alignment and preventing React streaming crashes.
+
+### Highlights
+
+- DeepSeek user messages and assistant responses now align right-to-left cleanly without breaking page layout.
+- Streaming responses, mathematical formulas, and icons on DeepSeek render smoothly without browser crashes.
+- Diagnostic feedback summaries now report when text justification is active.
+
+### Fixed
+
+- **DeepSeek user bubbles and assistant blocks**: Added support for DeepSeek's collapsible user message bubbles and assistant markdown containers so Persian prompts and replies align properly on the right.
+- **React streaming stability on DeepSeek**: Prevented DOM reparenting and text-node merging during live token streaming and teardown, eliminating page crashes in Chromium and Edge.
+- **Math and SVG isolation**: Excluded KaTeX, MathML, and inline SVG elements from bare-Latin wrapping and digit localization so formulas and icons stay intact.
+- **Settings digest accuracy**: Included active `justify` alignment in the diagnostic settings summary so bug reports reflect alignment preferences accurately.
+
 ## [1.4.2] - 2026-09-09
 
 Improved phrase isolation for Latin text containing inline styles inside right-to-left paragraphs.

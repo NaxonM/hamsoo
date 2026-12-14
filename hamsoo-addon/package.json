@@ -1,6 +1,6 @@
 {
   "name": "hamsoo",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "private": true,
   "description": "Hamsoo - RTL/Persian typography helper for AI chat sites. Single-source build for Chromium and Firefox.",
   "author": "NaxonM",
