@@ -77,8 +77,20 @@ function siteScriptId(pattern) {
 }
 
 // Keep dynamically registered content scripts (generic fallback sites) in
-// sync with settings.customSites.
-async function syncCustomSites(patterns) {
+// sync with settings.customSites. Serialized on syncSitesChain so concurrent
+// calls (e.g. onStartup + popup HAMSOO_SYNC_SITES) cannot collide on registration.
+let syncSitesChain = Promise.resolve();
+
+function syncCustomSites(patterns) {
+  function run() {
+    return runSyncCustomSites(patterns);
+  }
+  const queued = syncSitesChain.then(run, run);
+  syncSitesChain = queued.then(() => {}, () => {});
+  return queued;
+}
+
+async function runSyncCustomSites(patterns) {
   // Dedupe defensively: duplicate patterns would map to duplicate script ids
   // and make registerContentScripts throw. Invalid patterns are separated out
   // instead of passed through -- a single bad entry used to reject the entire
@@ -174,10 +186,11 @@ async function migrateStoredSettings() {
   const util = globalThis.HamsooUtil;
   if (!util || typeof util.migrateSettings !== 'function') return;
   try {
-    const res = await api.storage.local.get('settings');
-    if (!res || !res.settings || typeof res.settings !== 'object') return;
-    const { settings, changed } = util.migrateSettings(res.settings);
-    if (changed) await api.storage.local.set({ settings });
+    await writeSettings(current => {
+      if (!current || !Object.keys(current).length) return false;
+      const { settings, changed } = util.migrateSettings(current);
+      return changed ? settings : false;
+    });
   } catch (_) {
     // Storage unavailable; popup/content normalization still guards shapes.
   }
@@ -551,16 +564,6 @@ function startElementPicker(texts) {
   document.addEventListener('keydown', onKey, true);
 }
 
-function bufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let bin = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(bin);
-}
-
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return undefined;
 
@@ -572,7 +575,7 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           sendResponse(null);
           return;
         }
-        sendResponse({ b64: bufferToBase64(font.bytes), format: font.format });
+        sendResponse({ b64: globalThis.HamsooUtil.bufferToBase64(font.bytes), format: font.format });
       } catch (_) {
         sendResponse(null);
       }

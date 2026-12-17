@@ -54,28 +54,7 @@ async function loadSettings() {
 }
 
 function sendSettingsPatch(patch) {
-  if (!hasAPI || !api.runtime || typeof api.runtime.sendMessage !== 'function') {
-    return Promise.reject(new Error('no runtime'));
-  }
-  return new Promise((resolve, reject) => {
-    let responded = false;
-    try {
-      const maybePromise = api.runtime.sendMessage({ type: 'HAMSOO_PATCH_SETTINGS', patch }, (res) => {
-        responded = true;
-        const err = api.runtime && api.runtime.lastError;
-        if (err) reject(new Error(err.message || String(err)));
-        else resolve(res);
-      });
-      if (maybePromise && typeof maybePromise.then === 'function') {
-        maybePromise.then(
-          res => { if (!responded) resolve(res); },
-          err => { if (!responded) reject(err); }
-        );
-      }
-    } catch (error) {
-      reject(error);
-    }
-  });
+  return globalThis.HamsooUtil.sendSettingsPatch(api, patch);
 }
 
 function applyRemoteSettings(next) {
@@ -280,6 +259,12 @@ function applyTheme() {
     api.storage.onChanged.addListener((changes, areaName) => {
       if (areaName === 'local' && changes.settings && changes.settings.newValue) {
         applyRemoteSettings(changes.settings.newValue);
+        const nextLang = globalThis.HamsooI18n ? globalThis.HamsooI18n.resolveLang(settings.lang) : LANG;
+        if (nextLang !== LANG) {
+          LANG = nextLang;
+          if (globalThis.HamsooI18n) globalThis.HamsooI18n.applyDom(document, LANG);
+        }
+        try { localStorage.setItem('hamsoo-lang', settings.lang || 'auto'); } catch (_) {}
         applyTheme();
         void render();
       }

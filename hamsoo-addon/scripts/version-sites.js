@@ -139,19 +139,26 @@ const SITES = [
     file: path.join(ADDON, 'website', 'index.html'),
     required: true,
     form: 'full',
-    note: 'two static version chips on the marketing page',
+    note: 'two static version chips and the Chromium release download URL on the marketing page',
     read(content) {
       const out = [];
       const re = /<span class="(pv|ver)">v(\d+\.\d+\.\d+)<\/span>/g;
       let m;
       while ((m = re.exec(content))) out.push({ label: 'span.' + m[1], value: m[2] });
+      const dl = content.match(/href="https:\/\/github\.com\/NaxonM\/hamsoo\/releases\/download\/v(\d+\.\d+\.\d+)\/hamsoo-chromium\.zip"/);
+      if (dl) out.push({ label: 'download.chromium', value: dl[1] });
       return out;
     },
     write(content, version) {
-      return content.replace(
-        /(<span class="(?:pv|ver)">)v\d+\.\d+\.\d+(<\/span>)/g,
-        '$1v' + version + '$2'
-      );
+      return content
+        .replace(
+          /(<span class="(?:pv|ver)">)v\d+\.\d+\.\d+(<\/span>)/g,
+          '$1v' + version + '$2'
+        )
+        .replace(
+          /(href="https:\/\/github\.com\/NaxonM\/hamsoo\/releases\/download\/v)\d+\.\d+\.\d+(\/hamsoo-chromium\.zip")/g,
+          '$1' + version + '$2'
+        );
     }
   },
   {

@@ -60,7 +60,7 @@ test('settings: removeCustomSite in popup.js stops immediately on persistence fa
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'popup.js'), 'utf8');
   const start = src.indexOf('async function removeCustomSite(pattern)');
   const body = src.slice(start, start + 700);
-  const savedIdx = body.indexOf('const saved = await persistNow()');
+  const savedIdx = body.indexOf('const saved = await persistNow(');
   const guardIdx = body.indexOf('if (!saved)');
   const pushIdx = body.indexOf('pushCustomSites()');
   const permIdx = body.indexOf('permissions.remove');
@@ -70,10 +70,18 @@ test('settings: removeCustomSite in popup.js stops immediately on persistence fa
   assert.ok(permIdx > guardIdx, 'permission revocation gated behind saved check');
 });
 
-test('messaging: sendSettingsPatch in popup.js dispatches runtime message exactly once', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'popup.js'), 'utf8');
-  const start = src.indexOf('function sendSettingsPatch(patch)');
-  const body = src.slice(start, start + 700);
-  const matches = body.match(/\bapi\.runtime\.sendMessage\s*\(/g) || [];
-  assert.equal(matches.length, 1, 'must dispatch message exactly once');
+test('messaging: sendSettingsPatch in HamsooUtil dispatches runtime message exactly once', async () => {
+  let calls = 0;
+  const mockApi = {
+    runtime: {
+      lastError: null,
+      sendMessage(msg, cb) {
+        calls += 1;
+        cb({ ok: true, msg });
+      }
+    }
+  };
+  const res = await util.sendSettingsPatch(mockApi, { fields: { enabled: false } });
+  assert.equal(calls, 1, 'must dispatch message exactly once');
+  assert.equal(res.ok, true);
 });

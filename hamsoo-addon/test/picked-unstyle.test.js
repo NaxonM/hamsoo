@@ -8,7 +8,7 @@ test('H05: removing a picked selector persists immediately', () => {
   const start = src.indexOf('async function removeCustomSelector');
   const end = src.indexOf('function renderPickedElements');
   const body = src.slice(start, end > start ? end : start + 600);
-  assert.ok(body.includes('persistNow()'));
+  assert.ok(body.includes('persistNow('));
   assert.ok(!/\bsave\(\s*\)/.test(body));
 });
 

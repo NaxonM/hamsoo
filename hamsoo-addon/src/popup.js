@@ -24,26 +24,6 @@ const SITES = [
   { key: 'notebooklm', label: 'NotebookLM' }
 ];
 
-const SITE_HOSTS = {
-  'chatgpt.com': 'chatgpt',
-  'claude.ai': 'claude',
-  'gemini.google.com': 'gemini',
-  'chat.deepseek.com': 'deepseek',
-  'grok.com': 'grok',
-  'perplexity.ai': 'perplexity',
-  'www.perplexity.ai': 'perplexity',
-  'copilot.microsoft.com': 'copilot',
-  'aistudio.google.com': 'aistudio',
-  'chat.qwen.ai': 'qwen',
-  // Apex as well as www: the suffix fallback only matches SUBdomains of a
-  // listed host, so 'www.kimi.com' could never cover the bare apex.
-  'kimi.com': 'kimi',
-  'www.kimi.com': 'kimi',
-  'kimi.moonshot.cn': 'kimi',
-  'poe.com': 'poe',
-  'notebooklm.google.com': 'notebooklm'
-};
-
 const BUILTIN_FONTS = [
   { key: 'Vazirmatn', label: 'وزیرمتن', labelEn: 'Vazirmatn' },
   { key: 'Estedad', label: 'استعداد', labelEn: 'Estedad' },
@@ -212,15 +192,6 @@ function setOverrideEnabled(on) {
 }
 
 /* ---------- backup (import/export) helpers ---------- */
-function bufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let bin = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(bin);
-}
 function base64ToBuffer(b64) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -234,28 +205,7 @@ function cloneSettings(value) {
 }
 
 function sendSettingsPatch(patch) {
-  if (!hasAPI || !api.runtime || typeof api.runtime.sendMessage !== 'function') {
-    return Promise.reject(new Error('no runtime'));
-  }
-  return new Promise((resolve, reject) => {
-    let responded = false;
-    try {
-      const maybePromise = api.runtime.sendMessage({ type: 'HAMSOO_PATCH_SETTINGS', patch }, (res) => {
-        responded = true;
-        const err = api.runtime && api.runtime.lastError;
-        if (err) reject(new Error(err.message || String(err)));
-        else resolve(res);
-      });
-      if (maybePromise && typeof maybePromise.then === 'function') {
-        maybePromise.then(
-          res => { if (!responded) resolve(res); },
-          err => { if (!responded) reject(err); }
-        );
-      }
-    } catch (error) {
-      reject(error);
-    }
-  });
+  return HamsooUtil.sendSettingsPatch(api, patch);
 }
 
 // Narrow patch through the background. Never write the popup's full in-memory
@@ -277,10 +227,23 @@ async function writeSettings() {
   }
 }
 
-async function persistNow() {
+async function persistNow(explicitPatch) {
   const util = globalThis.HamsooUtil;
   if (!hasAPI) return false;
   try {
+    if (explicitPatch && typeof explicitPatch === 'object') {
+      const ackedAtSend = lastAcked;
+      const res = await sendSettingsPatch(explicitPatch);
+      if (!res || res.ok === false) throw new Error((res && res.error) || 'patch failed');
+      if (res.settings && typeof res.settings === 'object') {
+        const committed = normalize(res.settings);
+        settings = explicitPatch.replace
+          ? committed
+          : util.rebasePendingSettings(ackedAtSend, settings, committed);
+        lastAcked = cloneSettings(committed);
+      }
+      return true;
+    }
     if (util && typeof util.diffSettingsFields === 'function') {
       const fields = util.diffSettingsFields(lastAcked, settings);
       if (Object.keys(fields).length) {
@@ -328,7 +291,7 @@ async function exportSettings() {
           format: font.format,
           size: font.size,
           added: font.added,
-          bytes: bufferToBase64(font.bytes)
+          bytes: HamsooUtil.bufferToBase64(font.bytes)
         });
       }
     } catch (_) { /* export without embedded font bytes */ }
@@ -395,8 +358,8 @@ async function importSettings(file) {
   let skippedFonts = 0;
   const incomingFonts = Array.isArray(parsed.fonts) ? parsed.fonts : [];
   const hadFontPayload = incomingFonts.length > 0 && Boolean(globalThis.HamsooFontDB);
-  if (hadFontPayload) {
-    let existingMap = new Map();
+  let existingMap = new Map();
+  if (globalThis.HamsooFontDB) {
     try {
       const list = await globalThis.HamsooFontDB.list();
       if (Array.isArray(list)) {
@@ -405,7 +368,8 @@ async function importSettings(file) {
         }
       }
     } catch (_) {}
-
+  }
+  if (hadFontPayload) {
     const seenImportIds = new Set();
     for (const font of incomingFonts) {
       if (!font || typeof font.id !== 'string' || typeof font.bytes !== 'string') continue;
@@ -450,6 +414,8 @@ async function importSettings(file) {
   settings = normalize(parsed.settings);
   if (hadFontPayload) {
     settings.customFonts = settings.customFonts.filter(f => acceptedFontIds.has(f.id));
+  } else if (globalThis.HamsooFontDB) {
+    settings.customFonts = settings.customFonts.filter(f => existingMap.has(f.id));
   }
   settings.customFonts = settings.customFonts.slice(0, maxFonts);
   if (settings.font && settings.font.startsWith('custom:') && !settings.customFonts.some(f => ('custom:' + f.id) === settings.font)) {
@@ -465,7 +431,7 @@ async function importSettings(file) {
   }
   delete settings.syncVersion;
   const deniedSites = await requestImportedSitePermissions();
-  const saved = await persistNow();
+  const saved = await persistNow({ replace: settings });
   if (!saved) {
     for (const id of newlyAddedFontIds) {
       try { await globalThis.HamsooFontDB.remove(id); } catch (_) {}
@@ -505,40 +471,11 @@ function normalize(value) {
   } else if (!builtinKeys.has(font)) {
     font = DEFAULTS.font;
   }
-  const rawOverrides = raw.siteOverrides && typeof raw.siteOverrides === 'object' ? raw.siteOverrides : {};
-  const siteOverrides = {};
-  for (const okey of Object.keys(rawOverrides)) {
-    const ov = rawOverrides[okey];
-    if (!ov || typeof ov !== 'object') continue;
-    const clean = {};
-    if (typeof ov.font === 'string') {
-      if (ov.font.startsWith(CUSTOM_PREFIX)) {
-        if (customFonts.some(f => CUSTOM_PREFIX + f.id === ov.font)) clean.font = ov.font;
-      } else if (builtinKeys.has(ov.font)) {
-        clean.font = ov.font;
-      }
-    }
-    if (ov.fontSize != null) clean.fontSize = HamsooUtil.clampSize(ov.fontSize);
-    if (ov.lineHeight != null) clean.lineHeight = HamsooUtil.clampLineHeight(ov.lineHeight);
-    if (ov.fontWeight != null) clean.fontWeight = HamsooUtil.clampWeight(ov.fontWeight);
-    if (ov.letterSpacing != null) clean.letterSpacing = HamsooUtil.clampLetterSpacing(ov.letterSpacing);
-    if (ov.textAlign != null) clean.textAlign = HamsooUtil.normalizeAlign(ov.textAlign);
-    if (ov.maxWidth != null) clean.maxWidth = HamsooUtil.clampMeasure(ov.maxWidth);
-    // Only keep overrides that carry at least one real value; a bare
-    // { enabled } object holds no per-site settings worth storing.
-    const hasValues = Object.keys(clean).length > 0;
-    clean.enabled = ov.enabled !== false;
-    if (hasValues) siteOverrides[okey] = clean;
-  }
-  // Picked-element selectors (context-menu element picker), keyed by host.
-  const rawSelectors = raw.customSelectors && typeof raw.customSelectors === 'object' ? raw.customSelectors : {};
-  const customSelectors = {};
-  for (const okey of Object.keys(rawSelectors)) {
-    const list = rawSelectors[okey];
-    if (!Array.isArray(list)) continue;
-    const cleanList = [...new Set(list.filter(s => typeof s === 'string' && s.trim() && s.length <= 400))].slice(0, 20);
-    if (cleanList.length) customSelectors[okey] = cleanList;
-  }
+  const isValidOverrideFont = f => (f.startsWith(CUSTOM_PREFIX)
+    ? customFonts.some(cf => CUSTOM_PREFIX + cf.id === f)
+    : builtinKeys.has(f));
+  const siteOverrides = HamsooUtil.normalizeSiteOverrides(raw.siteOverrides, isValidOverrideFont);
+  const customSelectors = HamsooUtil.normalizeCustomSelectors(raw.customSelectors);
   return {
     enabled: raw.enabled !== false,
     fontEnabled: raw.fontEnabled !== false,
@@ -771,9 +708,11 @@ async function pushCustomSites() {
 }
 
 async function removeCustomSite(pattern) {
-  settings.customSites = (settings.customSites || []).filter(p => p !== pattern);
-  const saved = await persistNow();
+  const prevSites = Array.isArray(settings.customSites) ? settings.customSites.slice() : [];
+  settings.customSites = prevSites.filter(p => p !== pattern);
+  const saved = await persistNow({ removeCustomSite: pattern });
   if (!saved) {
+    settings.customSites = prevSites;
     renderCustomSites();
     renderCurrentSite();
     return;
@@ -819,11 +758,13 @@ function renderCustomSites() {
 /* ---------- picked elements (context-menu element picker) ---------- */
 async function removeCustomSelector(hostKey, selector) {
   const map = settings.customSelectors && typeof settings.customSelectors === 'object' ? settings.customSelectors : {};
+  const prevSelectors = cloneSettings(map);
   const list = (Array.isArray(map[hostKey]) ? map[hostKey] : []).filter(s => s !== selector);
   if (list.length) map[hostKey] = list;
   else delete map[hostKey];
   settings.customSelectors = map;
-  await persistNow();
+  const saved = await persistNow({ removeCustomSelector: { host: hostKey, selector } });
+  if (!saved) settings.customSelectors = prevSelectors;
   renderPickedElements();
 }
 
@@ -919,9 +860,10 @@ function renderFonts() {
 
 function supportsVariableWeight(fontKey) {
   if (!fontKey || typeof fontKey !== 'string') return false;
-  // Variable fonts in Hamsoo roster are Vazirmatn, Estedad, Sahel
+  // Variable fonts in Hamsoo roster are Vazirmatn, Estedad, Sahel;
+  // custom uploaded fonts may also be variable so keep weight unlocked.
   const VARIABLE_FONTS = ['Vazirmatn', 'Estedad', 'Sahel'];
-  return VARIABLE_FONTS.includes(fontKey);
+  return VARIABLE_FONTS.includes(fontKey) || fontKey.startsWith(CUSTOM_PREFIX);
 }
 
 function renderRead() {
@@ -968,7 +910,7 @@ function renderPreview() {
   p.style.fontFamily = settings.fontEnabled ? familyForPreview(activeFont()) : '';
   p.style.fontSize = settings.readabilityEnabled ? activeSize() + 'px' : '';
   p.style.lineHeight = settings.readabilityEnabled ? String(activeLineHeight()) : '';
-  p.style.fontWeight = settings.readabilityEnabled ? String(activeWeight()) : '';
+  p.style.fontWeight = (settings.readabilityEnabled && supportsVariableWeight(activeFont())) ? String(activeWeight()) : '';
   p.style.letterSpacing = settings.readabilityEnabled ? activeLetterSpacing() + 'px' : '';
   p.style.textAlign = settings.readabilityEnabled && activeAlign() === 'justify' ? 'justify' : '';
   p.style.maxWidth = settings.readabilityEnabled && activeWidth() > 0 ? activeWidth() + 'ch' : '';
@@ -979,27 +921,7 @@ function renderPreview() {
 let isRecordingShortcut = false;
 
 function formatShortcutEvent(e) {
-  const parts = [];
-  if (e.ctrlKey) parts.push('Ctrl');
-  if (e.altKey) parts.push('Alt');
-  if (e.shiftKey) parts.push('Shift');
-  if (e.metaKey) parts.push('Meta');
-
-  let key = e.key;
-  if (!key || ['Control', 'Alt', 'Shift', 'Meta'].includes(key)) return null;
-
-  if (key === ' ') key = 'Space';
-  else if (HamsooUtil.ARROW_KEY_MAP[key]) key = HamsooUtil.ARROW_KEY_MAP[key];
-  else if (key.length === 1) key = key.toUpperCase();
-  else if (/^f\d+$/i.test(key)) key = key.toUpperCase();
-  else key = key.charAt(0).toUpperCase() + key.slice(1);
-
-  if (parts.length === 0 && !/^F\d+$/.test(key)) {
-    parts.push('Alt');
-  }
-
-  parts.push(key);
-  return parts.join('+');
+  return HamsooUtil.formatShortcutFromEvent(e, { defaultModifier: 'Alt' });
 }
 
 function startRecordingShortcut() {
@@ -1125,17 +1047,24 @@ async function syncBrowserCommandState() {
 }
 
 async function updateBrowserCommandShortcut(newShortcut) {
-  // The manifest's own suggested_key already matches; nothing to change,
-  // and nothing to ask the API to do.
-  if (newShortcut === HamsooUtil.MANIFEST_DEFAULT_SHORTCUT) return { applied: true, isGlobal: true };
-
   if (!canRebindBrowserCommand()) {
     // Chromium cannot rebind the manifest command from the extension at all.
-    // Whatever was last actually registered stays live globally; only the
-    // content-script keydown listener enforces this new combo, and only on
-    // Hamsoo-enabled sites. Callers must surface that gap (Issue 17) instead
-    // of presenting the change as fully applied.
-    return { applied: false, isGlobal: false, reason: 'unsupported' };
+    // Check what the browser actually has registered when available.
+    const target = HamsooUtil.toBrowserCommandString(newShortcut);
+    const matchesBrowser = browserCommandChecked
+      ? (browserCommandShortcut !== '' && browserCommandShortcut === target)
+      : (newShortcut === HamsooUtil.MANIFEST_DEFAULT_SHORTCUT);
+    return { applied: matchesBrowser, isGlobal: matchesBrowser, reason: matchesBrowser ? undefined : 'unsupported' };
+  }
+
+  if (newShortcut === HamsooUtil.MANIFEST_DEFAULT_SHORTCUT && typeof api.commands.reset === 'function') {
+    try {
+      await api.commands.reset('toggle-hamsoo');
+      browserCommandShortcut = HamsooUtil.toBrowserCommandString(newShortcut);
+      return { applied: true, isGlobal: true };
+    } catch (_) {
+      return { applied: false, isGlobal: false, reason: 'error' };
+    }
   }
 
   if (!HamsooUtil.isValidCommandShortcut(newShortcut)) {
@@ -1146,10 +1075,12 @@ async function updateBrowserCommandShortcut(newShortcut) {
   }
 
   try {
+    const mapped = HamsooUtil.toBrowserCommandString(newShortcut);
     await api.commands.update({
       name: 'toggle-hamsoo',
-      shortcut: HamsooUtil.toBrowserCommandString(newShortcut)
+      shortcut: mapped
     });
+    browserCommandShortcut = mapped;
     return { applied: true, isGlobal: true };
   } catch (_) {
     return { applied: false, isGlobal: false, reason: 'error' };
@@ -1217,10 +1148,17 @@ function renderCurrentSite() {
         setStatus(t('permissionDenied'));
         return;
       }
-      if (!settings.customSites.includes(currentTab.pattern)) {
-        settings.customSites.push(currentTab.pattern);
+      const prevSites = Array.isArray(settings.customSites) ? settings.customSites.slice() : [];
+      if (!prevSites.includes(currentTab.pattern)) {
+        settings.customSites = prevSites.concat(currentTab.pattern);
       }
-      save();
+      const saved = await persistNow();
+      if (!saved) {
+        settings.customSites = prevSites;
+        renderCustomSites();
+        renderCurrentSite();
+        return;
+      }
       const pushed = await pushCustomSites();
       currentTab.isCustom = true;
       renderCustomSites();
@@ -1525,9 +1463,9 @@ $('resetShortcutBtn')?.addEventListener('click', async () => {
   settings.shortcut = 'Alt+Shift+R';
   const result = await updateBrowserCommandShortcut('Alt+Shift+R');
   settings.shortcutIsGlobal = result.isGlobal;
-  save();
   renderShortcut();
-  setStatus(t('saved'));
+  const saved = await persistNow();
+  if (saved) setStatus(t('saved'));
 });
 // Neither browser lets an extension navigate to its own settings surface:
 // Chrome refuses tabs.create on a chrome:// URL and Firefox refuses
@@ -1603,10 +1541,11 @@ window.addEventListener('keydown', (e) => {
   if (newShortcut) {
     settings.shortcut = newShortcut;
     stopRecordingShortcut();
-    updateBrowserCommandShortcut(newShortcut).then(result => {
+    updateBrowserCommandShortcut(newShortcut).then(async (result) => {
       settings.shortcutIsGlobal = result.isGlobal;
-      save();
       renderShortcut();
+      const saved = await persistNow();
+      if (!saved) return;
       if (result.isGlobal) {
         setStatus(t('saved'));
         return;
@@ -1643,12 +1582,7 @@ async function detectCurrentTab() {
     if (!targetUrl || !/^https?:\/\//.test(targetUrl)) return;
     const url = new URL(targetUrl);
     const host = url.hostname;
-    let siteKey = SITE_HOSTS[host] || null;
-    if (!siteKey) {
-      for (const h of Object.keys(SITE_HOSTS)) {
-        if (host.endsWith('.' + h)) { siteKey = SITE_HOSTS[h]; break; }
-      }
-    }
+    const siteKey = HamsooUtil.siteKeyFromHost(host);
     // Match patterns must not contain a port, but url.origin does. Building
     // from the hostname makes ported origins (localhost:3000, host:8443)
     // produce a pattern the browser will actually accept.
@@ -1836,13 +1770,24 @@ async function init() {
     // Standalone preview: allow ?mode=dark&accent=teal for design QA.
     settings = normalize(null);
   }
-  lastAcked = cloneSettings(rawStored);
   if (params.get('uimode')) settings.mode = params.get('uimode');
   else if (params.get('mode')) settings.mode = params.get('mode');
   if (params.get('uiaccent')) settings.accent = params.get('uiaccent');
   else if (params.get('accent')) settings.accent = params.get('accent');
   if (params.get('uilang')) settings.lang = params.get('uilang');
   settings = normalize(settings);
+  lastAcked = cloneSettings(settings);
+  // If rawStored carried dirty customSites or value-less siteOverrides that
+  // normalize() cleaned, keep those raw fields in lastAcked so the next save
+  // cleans them on disk without treating normalized defaults as local edits.
+  if (Array.isArray(rawStored.customSites) &&
+      JSON.stringify(rawStored.customSites) !== JSON.stringify(settings.customSites)) {
+    lastAcked.customSites = cloneSettings(rawStored.customSites);
+  }
+  if (rawStored.siteOverrides && typeof rawStored.siteOverrides === 'object' &&
+      JSON.stringify(rawStored.siteOverrides) !== JSON.stringify(settings.siteOverrides)) {
+    lastAcked.siteOverrides = cloneSettings(rawStored.siteOverrides);
+  }
 
   // popup.html also serves as the options page and as the welcome tour's
   // deep-link target, both of which open it in a full browser tab. ?ui=tab is
@@ -1883,7 +1828,7 @@ async function init() {
         } else {
           settings = incoming;
         }
-        lastAcked = cloneSettings(incomingRaw && typeof incomingRaw === 'object' ? incomingRaw : incoming);
+        lastAcked = cloneSettings(incoming);
         renderAll();
       }
     });

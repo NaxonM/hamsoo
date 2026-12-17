@@ -69,7 +69,7 @@
   }
 
   function defaultSupport(now) {
-    return {
+  return {
       installedAt: clampTimestamp(now) || Date.now(),
       usageDays: [],
       askCount: 0,
@@ -127,7 +127,7 @@
     out.usageDays.push(key);
     out.usageDays.sort();
     out.usageDays = out.usageDays.slice(-SUPPORT_USAGE_DAYS_CAP);
-    return { support: out, changed: true };
+  return { support: out, changed: true };
   }
 
   // Returns a reason alongside the verdict: a bare boolean is miserable to debug
@@ -144,12 +144,12 @@
     // A clock set backwards (or an imported installedAt in the future) must read
     // as "too new", never as instantly eligible.
     if (ts - support.installedAt < SUPPORT_MIN_INSTALL_AGE_DAYS * DAY_MS) {
-      return { ask: false, reason: 'tooNew' };
+  return { ask: false, reason: 'tooNew' };
     }
     if (support.usageDays.length < SUPPORT_MIN_USAGE_DAYS) {
-      return { ask: false, reason: 'notEngaged' };
+  return { ask: false, reason: 'notEngaged' };
     }
-    return { ask: true, reason: 'eligible' };
+  return { ask: true, reason: 'eligible' };
   }
 
   function shouldAskForSupport(settings, now) {
@@ -395,7 +395,7 @@
       }
     }
     out.schemaVersion = SCHEMA_VERSION;
-    return { settings: out, changed: true };
+  return { settings: out, changed: true };
   }
 
   function cloneJson(value) {
@@ -611,17 +611,17 @@
   // accepted only when it carries distinctive Hamsoo fields.
   function recognizeImportedSettings(data) {
     if (data === null || typeof data !== 'object' || Array.isArray(data)) {
-      return { ok: false, error: 'invalid' };
+  return { ok: false, error: 'invalid' };
     }
     if (Object.prototype.hasOwnProperty.call(data, 'format') || Object.prototype.hasOwnProperty.call(data, 'version')) {
       if (data.format !== EXPORT_FORMAT) return { ok: false, error: 'invalid' };
       if (typeof data.version !== 'number' || data.version !== SUPPORTED_EXPORT_VERSION) {
-        return { ok: false, error: 'unsupportedVersion' };
+  return { ok: false, error: 'unsupportedVersion' };
       }
       if (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) {
-        return { ok: false, error: 'invalid' };
+  return { ok: false, error: 'invalid' };
       }
-      return {
+  return {
         ok: true,
         settings: data.settings,
         fonts: Array.isArray(data.fonts) ? data.fonts : [],
@@ -629,7 +629,7 @@
       };
     }
     if (!looksLikeHamsooSettings(data)) return { ok: false, error: 'invalid' };
-    return { ok: true, settings: data, fonts: [], envelope: false };
+  return { ok: true, settings: data, fonts: [], envelope: false };
   }
 
   // Local-only write of a complete settings object. Background code should
@@ -928,6 +928,16 @@
     let straightDoubleOpen = -1;
     let straightSingleOpen = -1;
 
+    // In-word apostrophes and trailing plural possessives (users' / users’) are
+    // letters/punctuation, not quotes.
+    function isTrailingPluralPossessive(index) {
+      if (index <= 0) return false;
+      var prev = text[index - 1];
+      if (prev !== 's' && prev !== 'S') return false;
+      if (index === text.length - 1) return true;
+      return /\s|[,.;:!?)\]]/.test(text[index + 1]);
+    }
+
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
 
@@ -952,7 +962,7 @@
         if (straightSingleOpen >= 0) {
           pairs.push({ open: straightSingleOpen, close: i });
           straightSingleOpen = -1;
-        } else {
+        } else if (!isTrailingPluralPossessive(i)) {
           straightSingleOpen = i;
         }
         continue;
@@ -962,6 +972,11 @@
       if (BRACKET_OPEN[ch]) {
         stack.push({ ch, index: i });
       } else if (BRACKET_CLOSE[ch]) {
+        if (ch === '\u2019' &&
+            !(stack.length > 0 && stack[stack.length - 1].ch === '\u2018') &&
+            isTrailingPluralPossessive(i)) {
+          continue;
+        }
         if (stack.length > 0 && stack[stack.length - 1].ch === BRACKET_CLOSE[ch]) {
           const op = stack.pop();
           pairs.push({ open: op.index, close: i });
@@ -1074,6 +1089,151 @@
     return isolates;
   }
 
+  var SITE_HOSTS = {
+    'chatgpt.com': 'chatgpt',
+    'claude.ai': 'claude',
+    'gemini.google.com': 'gemini',
+    'chat.deepseek.com': 'deepseek',
+    'grok.com': 'grok',
+    'perplexity.ai': 'perplexity',
+    'www.perplexity.ai': 'perplexity',
+    'copilot.microsoft.com': 'copilot',
+    'aistudio.google.com': 'aistudio',
+    'chat.qwen.ai': 'qwen',
+    'kimi.com': 'kimi',
+    'www.kimi.com': 'kimi',
+    'kimi.moonshot.cn': 'kimi',
+    'poe.com': 'poe',
+    'notebooklm.google.com': 'notebooklm'
+  };
+
+  function siteKeyFromHost(host) {
+    if (typeof host !== 'string' || !host) return null;
+    if (Object.prototype.hasOwnProperty.call(SITE_HOSTS, host)) return SITE_HOSTS[host];
+    var keys = Object.keys(SITE_HOSTS);
+    for (var i = 0; i < keys.length; i += 1) {
+      if (host.endsWith('.' + keys[i])) return SITE_HOSTS[keys[i]];
+    }
+    return null;
+  }
+
+  function bufferToBase64(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var bin = '';
+    var CHUNK = 0x8000;
+    for (var i = 0; i < bytes.length; i += CHUNK) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(bin);
+  }
+
+  function sendSettingsPatch(api, patch) {
+    if (!api || !api.runtime || typeof api.runtime.sendMessage !== 'function') {
+      return Promise.reject(new Error('no runtime'));
+    }
+    return new Promise(function (resolve, reject) {
+      var responded = false;
+      try {
+        var maybePromise = api.runtime.sendMessage({ type: 'HAMSOO_PATCH_SETTINGS', patch: patch }, function (res) {
+          responded = true;
+          var err = api.runtime && api.runtime.lastError;
+          if (err) reject(new Error(err.message || String(err)));
+          else resolve(res);
+        });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(
+            function (res) { if (!responded) resolve(res); },
+            function (err) { if (!responded) reject(err); }
+          );
+        }
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+
+  function normalizeSiteOverrides(rawOverrides, isValidFont) {
+    var raw = rawOverrides && typeof rawOverrides === 'object' ? rawOverrides : {};
+    var out = {};
+    var keys = Object.keys(raw);
+    for (var i = 0; i < keys.length; i += 1) {
+      var okey = keys[i];
+      var ov = raw[okey];
+      if (!ov || typeof ov !== 'object') continue;
+      var clean = {};
+      if (typeof ov.font === 'string' && (!isValidFont || isValidFont(ov.font))) {
+        clean.font = ov.font;
+      }
+      if (ov.fontSize != null) clean.fontSize = clampSize(ov.fontSize);
+      if (ov.lineHeight != null) clean.lineHeight = clampLineHeight(ov.lineHeight);
+      if (ov.fontWeight != null) clean.fontWeight = clampWeight(ov.fontWeight);
+      if (ov.letterSpacing != null) clean.letterSpacing = clampLetterSpacing(ov.letterSpacing);
+      if (ov.textAlign != null) clean.textAlign = normalizeAlign(ov.textAlign);
+      if (ov.maxWidth != null) clean.maxWidth = clampMeasure(ov.maxWidth);
+      var hasValues = Object.keys(clean).length > 0;
+      clean.enabled = ov.enabled !== false;
+      if (hasValues) out[okey] = clean;
+    }
+    return out;
+  }
+
+  function normalizeCustomSelectors(rawSelectors) {
+    var raw = rawSelectors && typeof rawSelectors === 'object' ? rawSelectors : {};
+    var out = {};
+    var keys = Object.keys(raw);
+    for (var i = 0; i < keys.length; i += 1) {
+      var host = keys[i];
+      var list = raw[host];
+      if (!Array.isArray(list)) continue;
+      var seen = {};
+      var cleanList = [];
+      for (var j = 0; j < list.length && cleanList.length < 20; j += 1) {
+        var sel = list[j];
+        if (typeof sel !== 'string' || !sel.trim() || sel.length > 400) continue;
+        if (!Object.prototype.hasOwnProperty.call(seen, sel)) {
+          seen[sel] = true;
+          cleanList.push(sel);
+        }
+      }
+      if (cleanList.length) out[host] = cleanList;
+    }
+    return out;
+  }
+
+  // Prefer physical event.code for letter and digit keys so shortcuts work
+  // regardless of active keyboard layout (Persian/Arabic/macOS Option).
+  function formatShortcutFromEvent(event, options) {
+    if (!event) return null;
+    var rawKey = event.key;
+    var code = typeof event.code === 'string' ? event.code : '';
+    var key = '';
+    if (/^Key([A-Z])$/.test(code)) {
+      key = code.slice(3);
+    } else if (/^Digit([0-9])$/.test(code)) {
+      key = code.slice(5);
+    } else {
+      if (!rawKey || rawKey === 'Control' || rawKey === 'Alt' || rawKey === 'Shift' || rawKey === 'Meta') {
+        return null;
+      }
+      if (rawKey === ' ') key = 'Space';
+      else if (ARROW_KEY_MAP[rawKey]) key = ARROW_KEY_MAP[rawKey];
+      else if (rawKey.length === 1) key = rawKey.toUpperCase();
+      else if (/^f\d+$/i.test(rawKey)) key = rawKey.toUpperCase();
+      else key = rawKey.charAt(0).toUpperCase() + rawKey.slice(1);
+    }
+    var parts = [];
+    if (event.ctrlKey) parts.push('Ctrl');
+    if (event.altKey) parts.push('Alt');
+    if (event.shiftKey) parts.push('Shift');
+    if (event.metaKey) parts.push('Meta');
+    if (!parts.length && !/^F\d+$/.test(key)) {
+      if (options && options.defaultModifier) parts.push(options.defaultModifier);
+      else return null;
+    }
+    parts.push(key);
+    return parts.join('+');
+  }
+
   return {
     clampSize: clampSize,
     clampLineHeight: clampLineHeight,
@@ -1137,6 +1297,13 @@
     isValidCommandShortcut: isValidCommandShortcut,
     describeShortcutLimitation: describeShortcutLimitation,
     isLikelyHostConflict: isLikelyHostConflict,
+    SITE_HOSTS: SITE_HOSTS,
+    siteKeyFromHost: siteKeyFromHost,
+    bufferToBase64: bufferToBase64,
+    sendSettingsPatch: sendSettingsPatch,
+    normalizeSiteOverrides: normalizeSiteOverrides,
+    normalizeCustomSelectors: normalizeCustomSelectors,
+    formatShortcutFromEvent: formatShortcutFromEvent,
     planLTRIsolates: planLTRIsolates,
   };
 });

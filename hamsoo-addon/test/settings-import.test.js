@@ -68,7 +68,7 @@ test('H02: popup import calls recognizeImportedSettings before persist', () => {
   assert.ok(src.includes('recognizeImportedSettings'));
   assert.ok(src.includes('importConfirm'));
   const importIdx = src.indexOf('async function importSettings');
-  const persistIdx = src.indexOf('persistNow()', importIdx);
+  const persistIdx = src.indexOf('persistNow(', importIdx);
   const recognizeIdx = src.indexOf('recognizeImportedSettings', importIdx);
   assert.ok(importIdx > 0 && recognizeIdx > importIdx && recognizeIdx < persistIdx);
 });

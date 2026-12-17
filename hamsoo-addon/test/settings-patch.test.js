@@ -95,14 +95,19 @@ test('H01: popup.js does not persist a full settings snapshot', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'popup.js'), 'utf8');
   assert.equal(src.includes('persistSettings(api, settings)'), false);
   assert.equal(/storage\.local\.set\(\s*\{\s*settings/.test(src), false);
-  assert.ok(src.includes('HAMSOO_PATCH_SETTINGS'), 'popup must send patches to background');
+  assert.ok(src.includes('HamsooUtil.sendSettingsPatch'), 'popup must send patches to background');
 });
 
 test('H01: fonts.js does not persist a full settings snapshot', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'fonts.js'), 'utf8');
   assert.equal(src.includes('persistSettings(api, settings)'), false);
   assert.equal(/storage\.local\.set\(\s*\{\s*settings/.test(src), false);
-  assert.ok(src.includes('HAMSOO_PATCH_SETTINGS'), 'fonts must send patches to background');
+  assert.ok(src.includes('HamsooUtil.sendSettingsPatch'), 'fonts must send patches to background');
+});
+
+test('H01: HamsooUtil.sendSettingsPatch dispatches HAMSOO_PATCH_SETTINGS', () => {
+  const utilSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'shared', 'settings-util.js'), 'utf8');
+  assert.ok(utilSrc.includes("'HAMSOO_PATCH_SETTINGS'"));
 });
 
 test('H01: background owns HAMSOO_PATCH_SETTINGS', () => {

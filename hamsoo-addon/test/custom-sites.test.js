@@ -35,6 +35,6 @@ test('H04: removing a custom site persists immediately, not via debounce', () =>
   const start = src.indexOf('async function removeCustomSite');
   const end = src.indexOf('async function', start + 10);
   const body = src.slice(start, end > start ? end : start + 800);
-  assert.ok(body.includes('persistNow()'));
+  assert.ok(body.includes('persistNow('));
   assert.ok(!/\bsave\(\s*\)/.test(body));
 });

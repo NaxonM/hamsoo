@@ -43,6 +43,7 @@ require('./digits.test');
 require('./teardown.test');
 require('./options.test');
 require('./welcome.test');
+require('./audit-regressions.test');
 
 run().then(failed => {
   process.exit(failed ? 1 : 0);

@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.4.4] - 2026-12-17
+
+Reliability and shortcut improvements across streaming chats, custom sites, keyboard layouts, and font settings.
+
+### Highlights
+
+- Live responses streamed inside nested spans now align right-to-left immediately without reloading.
+- Keyboard shortcuts now work reliably on Persian, Arabic, and macOS layouts.
+- Adding custom sites and resetting shortcuts now persist cleanly and stay in sync with the browser.
+- Mixed-language phrases with plural possessives and non-RTL digit restoration now render accurately.
+
+### Fixed
+
+- **Streaming inline spans**: Nested `<span>` updates during live AI responses now trigger re-classification of their parent paragraph so Persian replies stay right-aligned.
+- **Digit restoration order**: Switching a mixed-language block back to left-to-right now restores original ASCII digits before unwrapping isolated English spans.
+- **Keyboard shortcuts across layouts**: Shortcut detection and recording now read physical key codes so `Alt+Shift+R` and custom shortcuts work while typing in Persian, Arabic, or on macOS, and resetting to default updates the Firefox global command.
+- **Custom site persistence and rollback**: Adding a custom site now waits for settings to save before prompting to reload, and failed custom site or picked-element removals roll back cleanly in the popup.
+- **Background concurrency and onboarding sync**: Normalized initial popup acknowledgements so background toggles and language changes are preserved, and serialized custom-site script registration.
+- **Font weight and import cleanup**: Static built-in fonts no longer apply synthetic bold weights, custom font weight sliders stay unlocked, backups without font bytes drop missing custom font entries, and the font manager updates its language live.
+- **Plural possessives in mixed prose**: English phrases with trailing plural possessives such as `users' guide` remain a single left-to-right run inside Persian sentences.
+- **Website download link and shortcut copy**: Updated the project website download button to point to the latest release and corrected the documented shortcut to `Alt+Shift+R`.
+
 ## [1.4.3] - 2026-12-14
 
 DeepSeek layout and stability update, fixing user message alignment and preventing React streaming crashes.

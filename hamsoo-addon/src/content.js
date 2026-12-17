@@ -22,26 +22,9 @@
     Gandom: { file: 'fonts/Gandom.woff2', format: 'woff2', weight: 'normal' }
   };
 
-  const SITE_HOSTS = {
-    'chatgpt.com': 'chatgpt',
-    'claude.ai': 'claude',
-    'gemini.google.com': 'gemini',
-    'chat.deepseek.com': 'deepseek',
-    'grok.com': 'grok',
-    'perplexity.ai': 'perplexity',
-    'www.perplexity.ai': 'perplexity',
-    'copilot.microsoft.com': 'copilot',
-    'aistudio.google.com': 'aistudio',
-    'chat.qwen.ai': 'qwen',
-    // Apex as well as www: kimi.com serves the product directly, and the
-    // suffix fallback below only matches SUBdomains of a listed host, so
-    // 'www.kimi.com' could never cover the bare apex.
-    'kimi.com': 'kimi',
-    'www.kimi.com': 'kimi',
-    'kimi.moonshot.cn': 'kimi',
-    'poe.com': 'poe',
-    'notebooklm.google.com': 'notebooklm'
-  };
+  function isStaticBuiltinFont(fontKey) {
+    return Boolean(BUILTIN_FONT_FILES[fontKey] && BUILTIN_FONT_FILES[fontKey].weight === 'normal');
+  }
 
   const DEFAULT_SITES = {
     chatgpt: true, claude: true, gemini: true, deepseek: true,
@@ -208,10 +191,6 @@
     return rtl / (rtl + latin) >= MIXED_MIN_RATIO;
   }
 
-  // Unicode bidi format controls; stripped from pasted text so a field's stored
-  // direction cannot be silently corrupted by embedded overrides.
-  const BIDI_CONTROL_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
-
   // Only blocks with strong programming signals stay LTR; mixed prose like
   // "VM = \u06a9\u0644\u0627\u0633" is treated as text, not code.
   // Strong signals: on their own they reliably indicate real code.
@@ -352,6 +331,7 @@
   const FLUSH_MAX_WAIT_MS = 500;
   const ISOLATE_SETTLE_MS = 300;
   const pendingRoots = new Set();
+  const pendingShadowRoots = new Set();
   const pendingSettle = new Set();
   let settleTimer = 0;
   const lastMutatedAt = new WeakMap();
@@ -367,10 +347,8 @@
   let fontLoadSeq = 0;
 
   function siteKey() {
-    const host = location.hostname;
-    if (SITE_HOSTS[host]) return SITE_HOSTS[host];
-    for (const h of Object.keys(SITE_HOSTS)) {
-      if (host.endsWith('.' + h)) return SITE_HOSTS[h];
+    if (globalThis.HamsooUtil && typeof HamsooUtil.siteKeyFromHost === 'function') {
+      return HamsooUtil.siteKeyFromHost(location.hostname);
     }
     return null;
   }
@@ -384,38 +362,9 @@
     for (const key of Object.keys(DEFAULT_SITES)) sites[key] = rawSites[key] !== false;
     let font = typeof raw.font === 'string' ? raw.font : DEFAULTS.font;
     if (!font.startsWith(CUSTOM_PREFIX) && !(font in BUILTIN_FONT_FILES)) font = DEFAULTS.font;
-    const rawOverrides = raw.siteOverrides && typeof raw.siteOverrides === 'object' ? raw.siteOverrides : {};
-    const siteOverrides = {};
-    for (const okey of Object.keys(rawOverrides)) {
-      const ov = rawOverrides[okey];
-      if (!ov || typeof ov !== 'object') continue;
-      const clean = {};
-      if (typeof ov.font === 'string' && (ov.font.startsWith(CUSTOM_PREFIX) || ov.font in BUILTIN_FONT_FILES)) {
-        clean.font = ov.font;
-      }
-      if (ov.fontSize != null) clean.fontSize = HamsooUtil.clampSize(ov.fontSize);
-      if (ov.lineHeight != null) clean.lineHeight = HamsooUtil.clampLineHeight(ov.lineHeight);
-      if (ov.fontWeight != null) clean.fontWeight = HamsooUtil.clampWeight(ov.fontWeight);
-      if (ov.letterSpacing != null) clean.letterSpacing = HamsooUtil.clampLetterSpacing(ov.letterSpacing);
-      if (ov.textAlign != null) clean.textAlign = HamsooUtil.normalizeAlign(ov.textAlign);
-      if (ov.maxWidth != null) clean.maxWidth = HamsooUtil.clampMeasure(ov.maxWidth);
-      // Only keep overrides that carry at least one real value; a bare
-      // { enabled } object holds no per-site settings worth storing.
-      const hasValues = Object.keys(clean).length > 0;
-      clean.enabled = ov.enabled !== false;
-      if (hasValues) siteOverrides[okey] = clean;
-    }
-    // Picked-element selectors (context-menu element picker), keyed by host.
-    // Selector validity is checked at use time in extraSelectorFor(); here we
-    // only enforce shape, dedupe, and per-host caps.
-    const rawSelectors = raw.customSelectors && typeof raw.customSelectors === 'object' ? raw.customSelectors : {};
-    const customSelectors = {};
-    for (const host of Object.keys(rawSelectors)) {
-      const list = rawSelectors[host];
-      if (!Array.isArray(list)) continue;
-      const cleanList = [...new Set(list.filter(s => typeof s === 'string' && s.trim() && s.length <= 400))].slice(0, 20);
-      if (cleanList.length) customSelectors[host] = cleanList;
-    }
+    const isValidFont = f => f.startsWith(CUSTOM_PREFIX) || f in BUILTIN_FONT_FILES;
+    const siteOverrides = HamsooUtil.normalizeSiteOverrides(raw.siteOverrides, isValidFont);
+    const customSelectors = HamsooUtil.normalizeCustomSelectors(raw.customSelectors);
     return {
       enabled: raw.enabled !== false,
       fontEnabled: raw.fontEnabled !== false,
@@ -459,25 +408,6 @@
     }
     // textContent avoids the forced layout that innerText triggers.
     return el.textContent || '';
-  }
-
-  // Assign a field's value through the NATIVE prototype setter.
-  //
-  // React (and Vue, and most controlled-input frameworks) installs its own
-  // `value` property on the element instance and tracks the last value it
-  // wrote. A plain `el.value = x` hits that instance property, so the
-  // framework's tracker still holds the OLD string, concludes nothing changed,
-  // and discards the following input event -- the paste visibly appeared in
-  // the box and then vanished on the next re-render, or was simply never sent.
-  // Going through the prototype setter updates the real DOM value and lets the
-  // tracker observe a genuine change.
-  function setNativeValue(el, value) {
-    const proto = el instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && typeof desc.set === 'function') desc.set.call(el, value);
-    else el.value = value;
   }
 
   function mark(el, value) {
@@ -1021,8 +951,8 @@
     } else if (text.trim() && inRTLContext(el)) {
       // LTR-based element inside an RTL ambient context: give it an LTR base so
       // neutral punctuation does not jump to the wrong end of the line.
-      restoreBareLTRRuns(el);
       restoreDigitsIfNeeded(el);
+      restoreBareLTRRuns(el);
       markLTR(el, text);
       if (wasRTL) reclassifyDescendants(el);
     } else if (text.trim() && isMixedBlock(text)) {
@@ -1034,13 +964,13 @@
       //
       // Digits are deliberately NOT localized on this path: the block is
       // majority-Latin, so its numbers usually belong to the English text.
-      restoreBareLTRRuns(el);
       restoreDigitsIfNeeded(el);
+      restoreBareLTRRuns(el);
       markLTR(el, text);
       if (wasRTL) reclassifyDescendants(el);
     } else {
-      restoreBareLTRRuns(el);
       restoreDigitsIfNeeded(el);
+      restoreBareLTRRuns(el);
       unmark(el);
       if (wasRTL) reclassifyDescendants(el);
     }
@@ -1130,6 +1060,7 @@
   }
 
   function unstyleDroppedSelectors(oldSel, newSel) {
+    pruneShadowRoots();
     const roots = [document];
     for (const root of shadowRoots) roots.push(root);
     for (const root of roots) {
@@ -1158,12 +1089,12 @@
     }
   }
 
-  function scan(root) {
+  function scan(root, opts) {
     for (const el of collect(root, SELECTOR)) classify(el);
     if (extraSelector) for (const el of collect(root, extraSelector)) classify(el);
     for (const pre of collect(root, 'pre')) classifyPre(pre);
     for (const code of collect(root, 'code')) classifyInlineCode(code);
-    discoverShadowRoots(root);
+    if (!opts || opts.discoverShadow !== false) discoverShadowRoots(root);
   }
 
   // --- Shadow DOM support ---------------------------------------------------
@@ -1178,6 +1109,15 @@
   const shadowStyleEls = new WeakMap();
   let shadowSheet = null;
   try { shadowSheet = new CSSStyleSheet(); } catch (_) { /* fall back to <style> */ }
+
+  function pruneShadowRoots() {
+    for (const root of shadowRoots) {
+      if (!root.host || !root.host.isConnected) {
+        shadowRoots.delete(root);
+        shadowStyleEls.delete(root);
+      }
+    }
+  }
 
   function shadowCss() {
     if (!active) return '';
@@ -1232,6 +1172,7 @@
   }
 
   function syncShadowStyles() {
+    pruneShadowRoots();
     const css = shadowCss();
     if (shadowSheet) {
       try { shadowSheet.replaceSync(css); } catch (_) { /* no-op */ }
@@ -1270,10 +1211,13 @@
     maxWaitTimer = 0;
     if (!active) {
       pendingRoots.clear();
+      pendingShadowRoots.clear();
       return;
     }
     let roots = [...pendingRoots].filter(r => r.isConnected);
     pendingRoots.clear();
+    const shadowCandidates = [...pendingShadowRoots].filter(r => r.isConnected);
+    pendingShadowRoots.clear();
     // Deduplicate nested roots in linear time rather than escalating >24 nodes
     // to [ROOT], which previously ran querySelectorAll('*') across the whole page.
     const rootSet = new Set(roots);
@@ -1284,7 +1228,11 @@
       return true;
     });
     runWithoutObserving(() => {
-      for (const root of roots) scan(root);
+      for (const root of roots) {
+        scan(root, { discoverShadow: false });
+        if (root instanceof Element && root.shadowRoot) discoverShadowRoots(root);
+      }
+      for (const candidate of shadowCandidates) discoverShadowRoots(candidate);
     });
   }
 
@@ -1500,6 +1448,8 @@
     clearTimeout(settleTimer);
     settleTimer = 0;
     pendingSettle.clear();
+    pendingShadowRoots.clear();
+    pruneShadowRoots();
     for (const name of [...ROOT.attributes].map(a => a.name)) {
       if (name.startsWith('data-hamsoo')) ROOT.removeAttribute(name);
     }
@@ -1557,11 +1507,12 @@
       ROOT.style.setProperty('--hamsoo-lh', String(eff.lineHeight));
       ROOT.style.setProperty('--hamsoo-weight', String(eff.fontWeight));
       ROOT.style.setProperty('--hamsoo-ls', eff.letterSpacing + 'px');
-      ROOT.toggleAttribute('data-hamsoo-weight', settings.readabilityEnabled && eff.fontWeight !== 400);
+      ROOT.toggleAttribute('data-hamsoo-weight', settings.readabilityEnabled && eff.fontWeight !== 400 && !isStaticBuiltinFont(eff.font));
       ROOT.toggleAttribute('data-hamsoo-ls', settings.readabilityEnabled && eff.letterSpacing !== 0);
       ROOT.toggleAttribute('data-hamsoo-justify', settings.readabilityEnabled && eff.textAlign === 'justify');
       ROOT.toggleAttribute('data-hamsoo-measure', settings.readabilityEnabled && eff.maxWidth > 0);
       ROOT.style.setProperty('--hamsoo-measure', eff.maxWidth + 'ch');
+      pruneShadowRoots();
       // A previous disable detached our styling from every known shadow root, and
       // discoverShadowRoots() skips roots it has already seen -- so re-attach here
       // or re-enabling would silently leave shadow content unstyled.
@@ -1580,6 +1531,7 @@
       syncShadowStyles();
       if (settings.fontEnabled) void ensureFont(eff.font);
     });
+    pendingShadowRoots.add(ROOT);
     schedule(ROOT, 0);
   }
 
@@ -1592,12 +1544,27 @@
       pendingRoots.add(node);
       if (node instanceof Element) {
         const block = node.matches(SELECTOR) ? node : node.closest(SELECTOR);
-        if (block) lastMutatedAt.set(block, now);
+        if (block) {
+          pendingRoots.add(block);
+          lastMutatedAt.set(block, now);
+        }
+        if (extraSelector) {
+          try {
+            const extraBlock = node.matches(extraSelector) ? node : node.closest(extraSelector);
+            if (extraBlock) {
+              pendingRoots.add(extraBlock);
+              lastMutatedAt.set(extraBlock, now);
+            }
+          } catch (_) {}
+        }
+        const codeBlock = node.closest('pre, code');
+        if (codeBlock) pendingRoots.add(codeBlock);
       }
     }
     if (record.addedNodes && record.addedNodes.length) {
       for (const added of record.addedNodes) {
         if (!(added instanceof Element)) continue;
+        pendingShadowRoots.add(added);
         if (added.matches(SELECTOR)) lastMutatedAt.set(added, now);
         for (const kid of added.querySelectorAll(SELECTOR)) lastMutatedAt.set(kid, now);
       }
@@ -1638,26 +1605,9 @@
     // cannot rebind the manifest command programmatically. Match it here and ask
     // the background to flip the global switch (deduped there against the native
     // command so a single keypress toggles only once).
-    const comboFromEvent = event => {
-      if (['Control', 'Alt', 'Shift', 'Meta'].includes(event.key)) return null;
-      const parts = [];
-      if (event.ctrlKey) parts.push('Ctrl');
-      if (event.altKey) parts.push('Alt');
-      if (event.shiftKey) parts.push('Shift');
-      if (event.metaKey) parts.push('Meta');
-      let key = event.key;
-      if (key === ' ') key = 'Space';
-      else if (HamsooUtil.ARROW_KEY_MAP[key]) key = HamsooUtil.ARROW_KEY_MAP[key];
-      else if (key.length === 1) key = key.toUpperCase();
-      else if (/^f\d+$/i.test(key)) key = key.toUpperCase();
-      else key = key.charAt(0).toUpperCase() + key.slice(1);
-      if (!parts.length && !/^F\d+$/.test(key)) return null;
-      parts.push(key);
-      return parts.join('+');
-    };
     document.addEventListener('keydown', event => {
       if (!settings) return;
-      const combo = comboFromEvent(event);
+      const combo = HamsooUtil.formatShortcutFromEvent(event);
       if (!combo || combo !== (settings.shortcut || 'Alt+Shift+R')) return;
       event.preventDefault();
       try { api.runtime.sendMessage({ type: 'HAMSOO_TOGGLE' }); } catch (_) { /* no-op */ }

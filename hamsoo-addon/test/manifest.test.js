@@ -36,34 +36,28 @@ test('both manifests target the same content-script hosts', () => {
   assert.equal(JSON.stringify(a), JSON.stringify(b), 'content-script matches differ');
 });
 
-// The host list exists in three places -- the manifest, content.js and
-// popup.js -- and they drifted: kimi.com had no apex entry anywhere and the
-// manifest never registered www variants, so the extension simply did not run
-// on those URLs. These guards fail the build if the three lists disagree.
-function siteHostsFrom(file) {
-  const src = fs.readFileSync(path.join(ROOT, 'src', file), 'utf8');
-  const block = src.match(/SITE_HOSTS = \{([\s\S]*?)\n\s*\};/);
-  assert.ok(block, 'could not locate SITE_HOSTS in ' + file);
-  const out = {};
-  for (const line of block[1].split('\n')) {
-    if (/^\s*\/\//.test(line)) continue;
-    const kv = line.match(/'([^']+)':\s*'([^']+)'/);
-    if (kv) out[kv[1]] = kv[2];
-  }
-  return out;
+// The host list lives in shared/settings-util.js (HamsooUtil.SITE_HOSTS) and
+// manifest.base.json. These guards fail the build if they disagree, or if
+// content.js / popup.js stop delegating to HamsooUtil.siteKeyFromHost.
+function siteHostsFromUtil() {
+  const util = require(path.join(ROOT, 'src', 'shared', 'settings-util'));
+  assert.ok(util && util.SITE_HOSTS, 'could not locate SITE_HOSTS in settings-util.js');
+  return util.SITE_HOSTS;
 }
 
-test('content.js and popup.js agree on the site host map', () => {
-  const a = siteHostsFrom('content.js');
-  const b = siteHostsFrom('popup.js');
-  assert.equal(JSON.stringify(a), JSON.stringify(b), 'SITE_HOSTS drifted between content.js and popup.js');
-  assert.equal(a['kimi.com'], 'kimi', 'the bare kimi.com apex must resolve');
+test('content.js and popup.js use shared siteKeyFromHost', () => {
+  const hosts = siteHostsFromUtil();
+  assert.equal(hosts['kimi.com'], 'kimi', 'the bare kimi.com apex must resolve');
+  const contentSrc = fs.readFileSync(path.join(ROOT, 'src', 'content.js'), 'utf8');
+  const popupSrc = fs.readFileSync(path.join(ROOT, 'src', 'popup.js'), 'utf8');
+  assert.ok(contentSrc.includes('HamsooUtil.siteKeyFromHost'), 'content.js must use HamsooUtil.siteKeyFromHost');
+  assert.ok(popupSrc.includes('HamsooUtil.siteKeyFromHost'), 'popup.js must use HamsooUtil.siteKeyFromHost');
 });
 
 test('every host in SITE_HOSTS has a content-script match pattern', () => {
   // Suffix matching in the resolver only covers SUBdomains of a listed host,
   // so a host that is absent from the manifest is never injected at all.
-  const hosts = siteHostsFrom('content.js');
+  const hosts = siteHostsFromUtil();
   const matches = manifest('hamsoo-chromium').content_scripts[0].matches;
   for (const host of Object.keys(hosts)) {
     assert.includes(matches, 'https://' + host + '/*', 'no match pattern registers ' + host);
