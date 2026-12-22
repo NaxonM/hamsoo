@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.4.5] - 2026-12-22
+
+Hotfix eliminating the "Something went wrong" crash on DeepSeek while answers are streaming.
+
+### Highlights
+
+- DeepSeek no longer crashes with "Something went wrong" while streaming multi-paragraph or mixed-language responses.
+- Embedded English phrases on DeepSeek keep left-to-right ordering without altering page markup.
+- Copying text from DeepSeek remains clean with no invisible direction characters, and disabling Hamsoo restores the page cleanly.
+
+### Fixed
+
+- **DeepSeek streaming crash**: Stopped splitting text nodes and wrapping inline elements inside DeepSeek answers. Embedded English phrases are now isolated using standard Unicode directional isolate characters so DeepSeek's live updates never fail during streaming.
+- **Digit conversion with directional isolates**: On DeepSeek, digits inside isolated English runs stay ASCII while surrounding Persian and Arabic digits convert and switch scripts cleanly.
+- **Clean clipboard copy**: Copying text containing Hamsoo's directional isolates removes those invisible characters automatically from plain text and HTML clipboard data, while leaving code blocks and input fields untouched.
+- **Reversible teardown**: Disabling Hamsoo removes all inserted directional isolate characters and restores original digits without touching page node structure.
+
 ## [1.4.4] - 2026-12-17
 
 Reliability and shortcut improvements across streaming chats, custom sites, keyboard layouts, and font settings.

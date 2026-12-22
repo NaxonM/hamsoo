@@ -63,7 +63,7 @@ pre-1.3.0 narrative, or anything under `docs/archive/`, as the open-bug list.
     ├── CHANGELOG.md
     ├── LICENSE               Copied into dist/ by build.js (AGPL requirement).
     ├── src/                  The extension itself.
-    ├── test/                 PUBLISHED test suite. Count lives in `test/run.js` (373 passing outside git; 377 in git).
+    ├── test/                 PUBLISHED test suite. Count lives in `test/run.js` (375 passing outside git; 379 in git).
     ├── scripts/              check, build helpers, zip, preview, bump-version,
     │                         version-sites (the version registry), release-notes
     └── website/              Project website, deployed to GitHub Pages.
@@ -110,7 +110,7 @@ cd hamsoo-addon && node scripts/bump-version.js <major.minor.patch>
 ```
 
 `npm run verify` must print `check OK`, `build OK` (twice — once per target), and
-`377 passed, 0 failed` (or `373 passed, 0 failed` outside git). Treat anything else as a failure, including a zero exit code with
+`379 passed, 0 failed` (or `375 passed, 0 failed` outside git). Treat anything else as a failure, including a zero exit code with
 unexpected output.
 
 That count is a live number, not decoration: it is the figure the READMEs quote. If you add or

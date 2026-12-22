@@ -354,6 +354,16 @@
   }
 
   const SITE = siteKey();
+  // DeepSeek's React streaming reconciler crashes into its ErrorBoundary
+  // (NotFoundError on removeChild/insertBefore) when extensions split Text
+  // nodes or reparent inline elements into wrapper <span>s. Use Unicode
+  // LRI/PDI (U+2066/U+2069) via node.nodeValue on DeepSeek so DOM topology
+  // never changes while preserving UAX #9 bidi isolation.
+  const TEXT_ONLY_ISOLATES = SITE === 'deepseek';
+  const LRI = '\u2066';
+  const PDI = '\u2069';
+  const BIDI_ISOLATE_RE_G = /[\u2066\u2069]/g;
+  const originalIsolateText = new WeakMap();
 
   function normalize(value) {
     const raw = value && typeof value === 'object' ? value : {};
@@ -525,12 +535,36 @@
     return false;
   }
 
+  function localizeOutsideIsolates(str, table, startDepth) {
+    let depth = startDepth;
+    let changed = false;
+    let out = '';
+    for (let i = 0; i < str.length; i += 1) {
+      const ch = str[i];
+      if (ch === LRI) {
+        depth += 1;
+        out += ch;
+      } else if (ch === PDI) {
+        if (depth > 0) depth -= 1;
+        out += ch;
+      } else if (depth === 0 && ch >= '0' && ch <= '9') {
+        out += table[ch];
+        changed = true;
+      } else {
+        out += ch;
+      }
+    }
+    return { text: changed ? out : str, endDepth: depth };
+  }
+
   function localizeDigits(el) {
     const script = settings.digitsScript === 'ar' ? 'ar' : 'fa';
     const table = script === 'ar' ? ARABIC_INDIC_DIGITS : PERSIAN_DIGITS;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        if (inNestedBlock(node, el)) return NodeFilter.FILTER_REJECT;
+        if (TEXT_ONLY_ISOLATES) return NodeFilter.FILTER_ACCEPT;
         const record = originalDigitText.get(node);
         const hasDigits = /[0-9]/.test(node.nodeValue);
         const weOwn = record !== undefined && node.nodeValue === record.lastWritten;
@@ -540,21 +574,46 @@
         if (!parent || parent.closest('pre, code, textarea, input, [contenteditable]:not([contenteditable="false"]), [href], [data-hamsoo-run], .katex, .MathJax, mjx-container, math, svg')) {
           return NodeFilter.FILTER_REJECT;
         }
-        if (inNestedBlock(node, el)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       }
     });
     const nodes = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
+    let depth = 0;
+    let prevNode = null;
     for (const node of nodes) {
+      if (TEXT_ONLY_ISOLATES) {
+        if (prevNode && hasSkippedBetween(prevNode, node, el)) depth = 0;
+        prevNode = node;
+      }
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (TEXT_ONLY_ISOLATES && parent.closest(LTR_SKIP_CLOSEST)) {
+        depth = 0;
+        continue;
+      }
       const record = originalDigitText.get(node);
       const weOwn = record !== undefined && node.nodeValue === record.lastWritten;
-      const source = (weOwn && record.script !== script)
-        ? record.text
-        : node.nodeValue;
-      const converted = source.replace(/[0-9]/g, d => table[d]);
-      originalDigitText.set(node, { text: source, script, lastWritten: converted });
-      node.nodeValue = converted;
+      const needsRescript = weOwn && record.script !== script;
+      const source = needsRescript ? record.text : node.nodeValue;
+      if (TEXT_ONLY_ISOLATES) {
+        if (parent.closest('[href]') || (!/[0-9]/.test(source) && !needsRescript)) {
+          if (source.indexOf(LRI) !== -1 || source.indexOf(PDI) !== -1) {
+            depth = localizeOutsideIsolates(source, table, depth).endDepth;
+          }
+          continue;
+        }
+        const res = localizeOutsideIsolates(source, table, depth);
+        depth = res.endDepth;
+        const converted = res.text;
+        if (converted === source && !needsRescript) continue;
+        originalDigitText.set(node, { text: source, script, lastWritten: converted });
+        node.nodeValue = converted;
+      } else {
+        const converted = source.replace(/[0-9]/g, d => table[d]);
+        originalDigitText.set(node, { text: source, script, lastWritten: converted });
+        node.nodeValue = converted;
+      }
     }
   }
 
@@ -771,6 +830,45 @@
     }
   }
 
+  function applyBidiIsolatesToGroup(map, pieces) {
+    const edits = new Map();
+    const pushEdit = (node, offset, ch, order) => {
+      let list = edits.get(node);
+      if (!list) {
+        list = [];
+        edits.set(node, list);
+      }
+      list.push({ offset, ch, order });
+    };
+    for (let i = 0; i < pieces.length; i += 1) {
+      const s = findMappedStart(map, pieces[i].start);
+      const e = findMappedEnd(map, pieces[i].end);
+      if (!s || !e) continue;
+      if (s.node === e.node && s.local >= e.local) continue;
+      // order 0 = PDI (close previous run), order 1 = LRI (open next run)
+      pushEdit(s.node, s.local, LRI, 1);
+      pushEdit(e.node, e.local, PDI, 0);
+    }
+    for (const [node, list] of edits) {
+      const orig = node.nodeValue;
+      if (orig == null) continue;
+      // Apply highest offset first; at equal offsets apply LRI before PDI so
+      // PDI ends up immediately preceding LRI in the resulting string.
+      list.sort((a, b) => (b.offset - a.offset) || (b.order - a.order));
+      let next = orig;
+      for (const ed of list) {
+        next = next.slice(0, ed.offset) + ed.ch + next.slice(ed.offset);
+      }
+      if (next === orig) continue;
+      originalIsolateText.set(node, {
+        text: orig,
+        lastWritten: next,
+        hadBidi: /[\u2066\u2069]/.test(orig)
+      });
+      node.nodeValue = next;
+    }
+  }
+
   function isolateBareLTRRuns(el) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
@@ -810,8 +908,12 @@
       if (!LATIN_LETTER_RE.test(text)) continue;
       const pieces = planLTRIsolates(text);
       if (!pieces.length) continue;
-      for (let i = pieces.length - 1; i >= 0; i--) {
-        wrapMappedRange(map, pieces[i].start, pieces[i].end, el);
+      if (TEXT_ONLY_ISOLATES) {
+        applyBidiIsolatesToGroup(map, pieces);
+      } else {
+        for (let i = pieces.length - 1; i >= 0; i--) {
+          wrapMappedRange(map, pieces[i].start, pieces[i].end, el);
+        }
       }
     }
   }
@@ -840,6 +942,19 @@
       if (splitFlags.includes('l') && prev && prev.nodeType === Node.TEXT_NODE && firstMoved && firstMoved.nodeType === Node.TEXT_NODE) {
         prev.appendData(firstMoved.nodeValue);
         parent.removeChild(firstMoved);
+      }
+    }
+    if (TEXT_ONLY_ISOLATES) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!wholeTree && inNestedBlock(node, el)) continue;
+        const record = originalIsolateText.get(node);
+        if (record !== undefined) {
+          if (node.nodeValue === record.lastWritten) {
+            node.nodeValue = record.text;
+          }
+          originalIsolateText.delete(node);
+        }
       }
     }
   }
@@ -943,6 +1058,9 @@
           isolateBareLTRRuns(el);
           if (settings.digitsEnabled) {
             localizeDigits(el);
+          }
+          if (TEXT_ONLY_ISOLATES) {
+            textCache.set(el, signature(textOf(el)));
           }
         }
       }
@@ -1589,6 +1707,62 @@
   });
 
   observer.observe(ROOT, { childList: true, subtree: true, characterData: true });
+
+  // Strip Hamsoo-inserted LRI/PDI control characters on manual copy so copied
+  // commands, filenames, and prose stay clean. Leaves editables and code blocks
+  // containing literal bidi controls untouched.
+  if (TEXT_ONLY_ISOLATES) {
+    document.addEventListener('copy', event => {
+      if (!active || !event.clipboardData) return;
+      const activeEl = document.activeElement;
+      if (activeEl instanceof Element && activeEl.matches(EDITABLE_SELECTOR)) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+
+      let hasTracked = false;
+      let hasProtectedBidi = false;
+      for (let i = 0; i < sel.rangeCount; i += 1) {
+        const range = sel.getRangeAt(i);
+        const anc = range.commonAncestorContainer;
+        const inspect = node => {
+          const rec = originalIsolateText.get(node);
+          if (rec) {
+            if (rec.hadBidi) hasProtectedBidi = true;
+            else hasTracked = true;
+          } else if (node.nodeValue && /[\u2066\u2069]/.test(node.nodeValue)) {
+            const p = node.parentElement;
+            if (p && p.closest('pre, code, textarea, input, [contenteditable]:not([contenteditable="false"])')) {
+              hasProtectedBidi = true;
+            }
+          }
+        };
+        if (anc.nodeType === Node.TEXT_NODE) {
+          inspect(anc);
+        } else {
+          const w = document.createTreeWalker(anc, NodeFilter.SHOW_TEXT);
+          for (let n = w.nextNode(); n; n = w.nextNode()) {
+            if (range.intersectsNode(n)) inspect(n);
+          }
+        }
+      }
+      if (!hasTracked || hasProtectedBidi) return;
+
+      const plain = sel.toString().replace(BIDI_ISOLATE_RE_G, '');
+      const wrap = document.createElement('div');
+      for (let i = 0; i < sel.rangeCount; i += 1) {
+        wrap.appendChild(sel.getRangeAt(i).cloneContents());
+      }
+      const cw = document.createTreeWalker(wrap, NodeFilter.SHOW_TEXT);
+      for (let n = cw.nextNode(); n; n = cw.nextNode()) {
+        if (n.nodeValue && /[\u2066\u2069]/.test(n.nodeValue)) {
+          n.nodeValue = n.nodeValue.replace(BIDI_ISOLATE_RE_G, '');
+        }
+      }
+      event.clipboardData.setData('text/plain', plain);
+      event.clipboardData.setData('text/html', wrap.innerHTML);
+      event.preventDefault();
+    }, true);
+  }
 
   // textarea/input values are properties and do not always create DOM mutations.
   document.addEventListener('input', event => {
